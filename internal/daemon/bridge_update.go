@@ -215,13 +215,19 @@ func bannerBuild(banner string) string {
 	return build
 }
 
-// The add-on ships a WROOM image. Never select it for a known C6 bridge.
-func isC6Bridge(banner string) bool {
+// The add-on can install only its bundled image. A board that needs a
+// different image or a manual link setup declares it after the PING banner.
+func requiresManualSetup(banner string) bool {
+	_, fields, _ := strings.Cut(banner, ")")
+	if slices.Contains(strings.Fields(fields), "manual=1") {
+		return true
+	}
+	// Older board-specific builds identified themselves only by these prefixes.
 	build := bannerBuild(banner)
 	return strings.HasPrefix(build, "c6-") || strings.HasPrefix(build, "c6.")
 }
 
-var errC6Manual = errors.New("ESP32-C6 requires its own firmware and manual Wi-Fi setup")
+var errManualSetup = errors.New("this bridge requires matching firmware and manual Wi-Fi setup")
 
 var buildVersion = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$`)
 
@@ -287,7 +293,7 @@ func (d *daemon) bridgeFirmwareView() map[string]any {
 		other := needsFirmware.Load() || changed
 		view["install"] = d.mode != "live" && !f.running && other && f.canInstall()
 	}
-	if live != nil && isC6Bridge(*live) {
+	if live != nil && requiresManualSetup(*live) {
 		view["update"], view["newer"], view["install"], view["web_flash"], view["link"] = false, false, false, false, false
 	}
 
@@ -324,8 +330,8 @@ func (d *daemon) postBridgeFirmware(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "this freedo comes with no bridge firmware")
 		return
 	}
-	if live := liveBanner.Load(); live != nil && isC6Bridge(*live) {
-		writeErr(w, http.StatusConflict, errC6Manual.Error())
+	if live := liveBanner.Load(); live != nil && requiresManualSetup(*live) {
+		writeErr(w, http.StatusConflict, errManualSetup.Error())
 		return
 	}
 	view := d.bridgeFirmwareView()
@@ -415,13 +421,13 @@ func (d *daemon) writeBridge(ctx context.Context, port string) error {
 		f.percent = percent
 	}
 	br, err := reachBridge(ctx, port)
-	if err == nil && isC6Bridge(br.Banner()) {
+	if err == nil && requiresManualSetup(br.Banner()) {
 		br.Close()
-		return errC6Manual
+		return errManualSetup
 	}
 	var old *cc1101.FirmwareError
-	if errors.As(err, &old) && isC6Bridge(old.Banner) {
-		return errC6Manual
+	if errors.As(err, &old) && requiresManualSetup(old.Banner) {
+		return errManualSetup
 	}
 	// Only a board that takes no update over the link gets the installation: one with no usable
 	// firmware, or with one that refuses the first request of an update. After a failed update the

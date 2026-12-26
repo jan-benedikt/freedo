@@ -182,6 +182,10 @@ func (d *daemon) postBridgeLink(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &b) {
 		return
 	}
+	if live := liveBanner.Load(); live != nil && requiresManualSetup(*live) {
+		writeErr(w, http.StatusConflict, errManualSetup.Error())
+		return
+	}
 	if !canLink() {
 		writeErr(w, http.StatusConflict, "only the Home Assistant add-on can change its own link: set the address and the key by hand")
 		return

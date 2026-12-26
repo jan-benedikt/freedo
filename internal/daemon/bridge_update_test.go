@@ -340,8 +340,12 @@ func TestBridgeUpdateIgnoresLiveDiagnostics(t *testing.T) {
 	}
 }
 
-func TestC6RequiresManualUpgrade(t *testing.T) {
+func TestManualBridgeSetup(t *testing.T) {
+	t.Setenv(supervisorTokenEnv, "test")
 	for _, banner := range []string{
+		"CC1101BRIDGE v2.11 (dev-usb) manual=1",
+		"CC1101BRIDGE v2.11 (custom-1.0-net) rst=1 manual=1 up=2",
+		// Deployed build identifiers from before the manual setup flag.
 		"CC1101BRIDGE v2.11 (c6.4-net) rst=1 up=10",
 		"CC1101BRIDGE v2.11 (c6-0.12.3-net) rst=1",
 		"CC1101BRIDGE v2.11 (c6-0.12.3-usb) rst=1",
@@ -356,12 +360,15 @@ func TestC6RequiresManualUpgrade(t *testing.T) {
 			if code := postUpdate(d); code != http.StatusConflict {
 				t.Errorf("status = %d", code)
 			}
-			if err := d.writeBridge(context.Background(), "port"); !errors.Is(err, errC6Manual) {
+			if w := postBody(d.postBridgeLink, "{}"); w.Code != http.StatusConflict {
+				t.Errorf("link status = %d", w.Code)
+			}
+			if err := d.writeBridge(context.Background(), "port"); !errors.Is(err, errManualSetup) {
 				t.Fatalf("error = %v", err)
 			}
 			d.mode = "mock"
 			if d.bridgeFirmwareView()["install"] != false {
-				t.Fatal("install enabled for known C6")
+				t.Fatal("install enabled for a manual build")
 			}
 		})
 	}
