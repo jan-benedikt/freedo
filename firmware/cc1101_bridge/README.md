@@ -422,7 +422,8 @@ queue.
 The radio task busy-waits during a wake burst, so the sketch requests no
 idle task subscription. The serial task limits writes to the free space in
 the TX buffer. With native USB it stops retrying a stalled response after
-250 ms.
+250 ms, feeds the watchdog after returning each buffer and checks for input
+between batches even if the radio continuously refills the output queue.
 
 **Defensive limits.** Every FIFO read clamps to 64 bytes. A request longer than
 1024 bytes is answered `0xE1` and dropped. A payload read has an inter-byte

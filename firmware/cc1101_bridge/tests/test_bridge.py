@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile, subprocess
 source=(Path(__file__).resolve().parents[1]/'cc1101_bridge.ino').read_text()
-fn=source[source.index('static void serialWriteAll('):source.index('static void serialDrainOut()')]
+fn=source[source.index('static void serialWriteAll('):source.index('static void serialReject(')]
 assert 'off += sent' in fn
 cpp="""
 #define BRIDGE_NATIVE_USB 1
@@ -14,8 +14,24 @@ cpp="""
 #include <cstdio>
 static uint64_t clock_us=0;
 uint64_t nowUs(){return clock_us;}
-void esp_task_wdt_reset(){}
-void vTaskDelay(int){clock_us+=1000; assert(clock_us<2000000);}
+static uint64_t lastFeed=0;
+void esp_task_wdt_reset(){lastFeed=clock_us;}
+void vTaskDelay(int){clock_us+=1000; assert(clock_us-lastFeed<2000000);}
+using UBaseType_t=unsigned;
+enum {qOut, qOutFree, portMAX_DELAY, pdTRUE};
+struct OutMsg { uint8_t data[4]; size_t len=4; } frame;
+unsigned queued=4, returned=0;
+unsigned uxQueueMessagesWaiting(int){return queued;}
+int xQueueReceive(int,OutMsg **m,int){
+ if(!queued)return 0;
+ --queued;
+ *m=&frame;
+ return pdTRUE;
+}
+void xQueueSend(int,OutMsg **,int){
+ ++returned;
+ if(returned<16)++queued;
+}
 std::atomic<uint32_t> txDrops{0}, txShort{0};
 struct Fake{
  int room=3, cap=3;
@@ -36,6 +52,16 @@ int main(){
  Serial.room=0;run();assert(clock_us==250000 && txDrops==1);
  Serial.room=32;Serial.cap=0;run();assert(clock_us==500000 && txDrops==2);
  Serial.cap=32;run();assert(Serial.data==msg && txDrops==2);
+ Serial.room=0;
+ for(unsigned i=1;i<=3;++i){
+  serialDrainOut();
+  assert(returned==4*i && queued==4 && lastFeed==clock_us);
+ }
+ assert(txDrops==14);
+ Serial.room=32;
+ serialDrainOut();
+ serialDrainOut();
+ assert(!queued && returned==19 && txDrops==14);
  puts("PASS normal, short, no space, zero write, recovery");
 }
 """
@@ -45,7 +71,7 @@ with tempfile.TemporaryDirectory() as d:
  subprocess.run([p],timeout=5,check=True)
 
 # Exercise the CC1101 configuration handler with fake register/interrupt I/O.
-s=(Path(__file__).resolve().parents[1]/'cc1101_bridge.ino').read_text()
+s=source
 assert s.index('gateGdo();',s.index('static void manualReset')) < s.index('SPI.transfer(CC_SRES)')
 assert s.index('gateGdo();',s.index('void setup()')) < s.index('xTaskCreatePinnedToCore(radioTask')
 code="""

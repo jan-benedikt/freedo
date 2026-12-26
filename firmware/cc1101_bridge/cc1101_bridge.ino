@@ -3044,9 +3044,21 @@ static void serialWriteAll(const uint8_t *p, size_t n) {
 
 static void serialDrainOut() {
   OutMsg *m = nullptr;
+#if BRIDGE_NATIVE_USB
+  // A stream can refill the queue while USB is stalled. Return to the parser
+  // after one batch so it can still see the host's stream abort byte.
+  UBaseType_t remaining = uxQueueMessagesWaiting(qOut);
+  while (remaining > 0 && xQueueReceive(qOut, &m, 0) == pdTRUE) {
+    --remaining;
+#else
   while (xQueueReceive(qOut, &m, 0) == pdTRUE) {
+#endif
     serialWriteAll(m->data, m->len);
     xQueueSend(qOutFree, &m, portMAX_DELAY);
+#if BRIDGE_NATIVE_USB
+    // A timed-out write also made progress by returning a buffer to the radio.
+    esp_task_wdt_reset();
+#endif
   }
 }
 
