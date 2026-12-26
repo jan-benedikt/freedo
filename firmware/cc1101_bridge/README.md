@@ -74,10 +74,11 @@ The contract with the host driver:
 - Wake burst cadence, rendezvous countdown payload, 500 ms follow window and
   ACK timeout semantics. An anchored job can report up to 255 frames, because
   its guard grows with the age of the anchor.
-- The PING banner keeps the `CC1101BRIDGE` prefix and reads
-  `CC1101BRIDGE v2.11 (<build>)`. The build is the release version of a released
-  image, for example `0.3.1`, and `dev` for a local build. The host tests only the
-  prefix. A reply carries no command echo, so after a
+- PING starts with `CC1101BRIDGE v2.11 (<build>)`. The build identifies the
+  image and may include a board and transport tag. Optional space-separated
+  fields after the closing parenthesis describe setup and runtime state.
+  The host uses the protocol and build to verify an image, ignoring these fields.
+  A reply carries no command echo, so after a
   request misses its deadline the host sends a PING and reads every reply
   before the banner as a late reply, in request order.
 

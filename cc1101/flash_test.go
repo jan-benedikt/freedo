@@ -73,6 +73,21 @@ func TestFlash(t *testing.T) {
 	}
 }
 
+func TestFlashBannerWithDiagnostics(t *testing.T) {
+	const image = "CC1101BRIDGE v2.11 (board-0.12.3-net)"
+	for live, want := range map[string]bool{
+		image:                         true,
+		image + " rst=1 up=10 drop=0": true,
+		image + "-other":              false,
+		"CC1101BRIDGE v2.11 (board-0.12.3-usb) rst=1": false,
+		"CC1101BRIDGE v2.10 (board-0.12.3-net) rst=1": false,
+	} {
+		if MatchesImage(live, image) != want {
+			t.Errorf("unexpected image match for %q", live)
+		}
+	}
+}
+
 func TestImageBanner(t *testing.T) {
 	if b, err := ImageBanner(testImage()); err != nil || b != "CC1101BRIDGE v2.11 (1.2.3)" {
 		t.Fatalf("%q %v", b, err)

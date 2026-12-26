@@ -328,6 +328,18 @@ func TestBridgeFirmwareOlderImage(t *testing.T) {
 	}
 }
 
+func TestBridgeUpdateIgnoresLiveDiagnostics(t *testing.T) {
+	d := updateDaemon(t, testNewBanner+" rst=1 up=100 manual=0", nil)
+	view := d.bridgeFirmwareView()
+	if view["update"] != false || view["installed"] != "9.9.9" {
+		t.Fatalf("same build with diagnostics: %v", view)
+	}
+	d.mode = "mock"
+	if d.bridgeFirmwareView()["install"] != false {
+		t.Fatal("diagnostics triggered a reinstall")
+	}
+}
+
 func TestC6RequiresManualUpgrade(t *testing.T) {
 	for _, banner := range []string{
 		"CC1101BRIDGE v2.11 (c6.4-net) rst=1 up=10",

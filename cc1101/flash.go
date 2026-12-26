@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -46,6 +47,12 @@ func ImageBanner(image []byte) (string, error) {
 	return b.banner, b.checkFirmware()
 }
 
+// MatchesImage compares the full protocol and build identity. A PING reply
+// can append space-separated diagnostics after the static image banner.
+func MatchesImage(live, image string) bool {
+	return image != "" && (live == image || strings.HasPrefix(live, image+" "))
+}
+
 // Flash writes a firmware image to the bridge, which checks it and restarts on it, and waits
 // until the new firmware answers. The new image stays only after Configure ran on it. The
 // caller does that before Close: the next Open can reset a bridge on USB, and a reset ends the
@@ -81,7 +88,7 @@ func (b *Bridge) Flash(image []byte, progress func(done int)) error {
 		time.Sleep(2 * flashRetryWait)
 		b.owed = nil
 		err := b.probe()
-		if err == nil && b.banner == banner {
+		if err == nil && MatchesImage(b.banner, banner) {
 			return nil
 		}
 		if !time.Now().Before(end) {

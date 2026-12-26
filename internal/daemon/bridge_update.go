@@ -279,11 +279,12 @@ func (d *daemon) bridgeFirmwareView() map[string]any {
 		view["installed"] = bannerBuild(*live)
 	}
 	if f.image != nil {
+		changed := live != nil && !cc1101.MatchesImage(*live, f.image.Banner)
 		view["available"] = bannerBuild(f.image.Banner)
-		view["update"] = live != nil && f.image.Banner != *live && d.mode == "live"
+		view["update"] = changed && d.mode == "live"
 		view["newer"] = live != nil && newerBuild(bannerBuild(f.image.Banner), bannerBuild(*live))
 		// A bridge whose radio does not start can need another build, such as one that knows its radio chip.
-		other := needsFirmware.Load() || live != nil && f.image.Banner != *live
+		other := needsFirmware.Load() || changed
 		view["install"] = d.mode != "live" && !f.running && other && f.canInstall()
 	}
 	if live != nil && isC6Bridge(*live) {
@@ -426,7 +427,7 @@ func (d *daemon) writeBridge(ctx context.Context, port string) error {
 	// firmware, or with one that refuses the first request of an update. After a failed update the
 	// bridge goes back to its previous firmware, and an installation would remove that one.
 	install, onTrial := firmwareMissing(err), false
-	if err == nil && (f.network == nil || br.Banner() != f.image.Banner) {
+	if err == nil && (f.network == nil || !cc1101.MatchesImage(br.Banner(), f.image.Banner)) {
 		log.Printf("bridge: writing %s over %s", f.image.Banner, br.Banner())
 		err = br.Flash(f.image.App, func(done int) { progress(done * 100 / len(f.image.App)) })
 		onTrial = err == nil
