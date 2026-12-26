@@ -251,6 +251,12 @@
       "battery_voltage": {
         "name": "Tension de la batterie"
       },
+      "radio_ack": {
+        "name": "Confirmations radio"
+      },
+      "bridge_link_errors": {
+        "name": "Erreurs de liaison"
+      },
       "firmware_version": {
         "name": "Micrologiciel"
       },

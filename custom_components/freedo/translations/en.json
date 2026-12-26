@@ -201,6 +201,8 @@
       "flow_limit_served": { "name": "Flow limit {circuit} active" },
       "flow_limit_computed": { "name": "Flow limit {circuit} computed" },
       "battery_voltage": { "name": "Battery voltage" },
+      "radio_ack": { "name": "Radio ACK rate" },
+      "bridge_link_errors": { "name": "Bridge link errors" },
       "firmware_version": { "name": "Firmware version" },
       "heating_demand": { "name": "Heating demand" },
       "external_room_sensor": {

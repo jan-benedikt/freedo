@@ -266,7 +266,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
     data = coordinator.data
     boiler = not no_boiler(data)
-    entities: list[SensorEntity] = []
+    entities: list[SensorEntity] = [BridgeLinkErrors(coordinator)]
     if boiler:
         unsupported = boiler_unsupported(data)
         entities += [
@@ -282,6 +282,7 @@ async def async_setup_entry(
     for short, dev in sorted(data.devices.items()):
         if dev.get("kind") == KIND_BRIDGE:
             continue
+        entities.append(RadioAcknowledgements(coordinator, short))
         entities.append(BatterySensor(coordinator, short))
         entities.append(BatteryVoltageSensor(coordinator, short))
         entities.append(FirmwareSensor(coordinator, short))
@@ -472,6 +473,59 @@ class _BatteryBase(FreedoEntity, SensorEntity):
         super().__init__(coordinator, f"{short}_{key}")
         self._short = short
         self._attr_device_info = self.node_device(short)
+
+
+class BridgeLinkErrors(FreedoEntity, SensorEntity):
+    """Lost replies on the bridge transport since the daemon started."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "bridge_link_errors"
+
+    def __init__(self, coordinator: FreedoCoordinator) -> None:
+        super().__init__(coordinator, "bridge_link_errors")
+        self._attr_device_info = self.hub_device()
+
+    @property
+    def native_value(self) -> int | None:
+        return self.coordinator.data.serial_errors
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self.coordinator.data.radio_diagnostics
+
+
+class RadioAcknowledgements(FreedoEntity, SensorEntity):
+    """CSL jobs with a valid ACK in the rolling link window."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "radio_ack"
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(self, coordinator: FreedoCoordinator, short: str) -> None:
+        super().__init__(coordinator, f"{short}_radio_ack")
+        self._short = short
+        self._attr_device_info = self.node_device(short)
+
+    @property
+    def _link(self) -> Mapping[str, Any]:
+        device = self.coordinator.data.devices.get(self._short) or {}
+        return device.get("link") or {}
+
+    @property
+    def native_value(self) -> float | None:
+        sent, acked = self._link.get("tx"), self._link.get("txAcked")
+        if not sent or acked is None:
+            return None
+        return round(100 * acked / sent, 1)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "tx": self._link.get("tx"),
+            "tx_acked": self._link.get("txAcked"),
+            "window_sec": self._link.get("windowSec"),
+            "weak": self._link.get("weak"),
+        }
 
 
 class BatterySensor(_BatteryBase):

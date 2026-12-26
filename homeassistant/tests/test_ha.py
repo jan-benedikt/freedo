@@ -3298,6 +3298,38 @@ async def test_pairing_mode_error_is_a_home_assistant_error(hass, client):
 # --- diagnostics ---
 
 
+async def test_radio_diagnostics_follow_health(hass, client):
+    health = client.health_json
+    health.update(serialErrors=0, fsctrl0="0x34", calibration={"state": "stored"})
+    device = health["devices"][0]
+    device["link"] = {"windowSec": 3600, "tx": 50, "txAcked": 37, "weak": True}
+    entry = await setup_entry(hass, client)
+    ack = entity_id(hass, entry, "sensor", "aaaa_radio_ack")
+    bridge = entity_id(hass, entry, "sensor", "bridge_link_errors")
+    state = hass.states.get(ack)
+    assert float(state.state) == 74
+    assert state.attributes["tx_acked"] == 37 and state.attributes["weak"] is True
+    assert hass.states.get(bridge).state == "0"
+    assert hass.states.get(bridge).attributes["fsctrl0"] == "0x34"
+    assert hass.states.get(bridge).attributes["calibration"] == "stored"
+
+    health.update(serialErrors=2, calibration={"state": "measuring"})
+    device["link"].update(tx=0, txAcked=0, weak=False)
+    await refresh(hass, entry)
+    assert hass.states.get(ack).state == "unknown"
+    assert hass.states.get(bridge).state == "2"
+    assert hass.states.get(bridge).attributes["calibration"] == "measuring"
+
+    device["link"].update(tx=5)
+    await refresh(hass, entry)
+    assert float(hass.states.get(ack).state) == 0
+    device.pop("link")
+    health.pop("serialErrors")
+    await refresh(hass, entry)
+    assert hass.states.get(ack).state == "unknown"
+    assert hass.states.get(bridge).state == "unknown"
+
+
 async def test_device_diagnostic_sensors(hass, client):
     entry = await setup_entry(hass, client)
     registry = er.async_get(hass)

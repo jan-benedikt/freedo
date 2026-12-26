@@ -251,6 +251,12 @@
       "battery_voltage": {
         "name": "Tensione della batteria"
       },
+      "radio_ack": {
+        "name": "Conferme radio"
+      },
+      "bridge_link_errors": {
+        "name": "Errori del collegamento"
+      },
       "firmware_version": {
         "name": "Versione firmware"
       },

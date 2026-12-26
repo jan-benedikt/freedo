@@ -251,6 +251,12 @@
       "battery_voltage": {
         "name": "Batteriespannung"
       },
+      "radio_ack": {
+        "name": "Funkbestätigungen"
+      },
+      "bridge_link_errors": {
+        "name": "Verbindungsfehler"
+      },
       "firmware_version": {
         "name": "Firmware-Version"
       },

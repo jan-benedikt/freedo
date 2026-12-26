@@ -66,6 +66,8 @@ The integration and the options of the add-on have English, Italian, German and 
 | binary_sensor Boiler data not updated | hub | `/api/boiler` `DataStale` |
 | event Alert | hub | `/api/health` `devices[]` `lowBattery`, `fault`, `deviceWarnings`, `offline`, `/api/health` `alerts[]` `heatDemandLost`, `/api/boiler` `Fault`, `FaultCodes`, `DiagnosticCode` |
 | sensor Battery, Battery voltage | device | `/api/nodes` `BatteryPct`, `/api/health` `batteryMV` |
+| sensor Radio ACK rate | device | `/api/health` devices[].link |
+| sensor Bridge link errors | hub | `/api/health` serialErrors |
 | sensor Firmware version, Temperature, Humidity | device | `/api/nodes` `Telemetry` `fw_run_version`, `TempC`, `HumidityPct` |
 | sensor Heating demand | heating zone | `/api/zones` `demand` `DemandPct` |
 | sensor boiler values | hub | `/api/boiler` `FlowC`, `ReturnC`, `DHWC`, `ModulationPct`, `ChPressureBar` |
@@ -290,6 +292,14 @@ hub, so both do not record the same reading.
 
 ### Diagnostics
 
+- Radio ACK rate is the percentage of CSL jobs acknowledged by a device in
+  the last hour. The attributes hold the sent and acknowledged counts, the
+  window in seconds and the weak flag. The value is unknown with no jobs.
+  The windows overlap, so compare snapshots without adding their counts.
+- Bridge link errors counts lost replies on USB or TCP since freedo started.
+  Its attributes include the daemon start time, receiver register FSCTRL0,
+  calibration state, radio error flag and airtime deferral flag. Both sensors
+  use the existing health poll. Include them in Recorder to keep their history.
 - Sensor Firmware version is the running firmware, `major.minor`, from the
   `fw/state` the device reports. It is unknown until the device reports one.
 - Sensors Temperature and Humidity are the readings of one device. They are

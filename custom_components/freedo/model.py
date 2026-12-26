@@ -166,6 +166,9 @@ class FreedoData:
     targets: dict[int, dict[str, Any]] = field(default_factory=dict)
     # GET /api/nodes: ValveView by short address.
     nodes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Diagnostics shared by the bridge and all device links.
+    serial_errors: int | None = None
+    radio_diagnostics: dict[str, Any] = field(default_factory=dict)
     # GET /api/health "devices": by short address.
     devices: dict[str, dict[str, Any]] = field(default_factory=dict)
     # GET /api/health "alerts": the alert names of each device by short address,
@@ -228,6 +231,14 @@ def parse(
     GET /api/pair/window, install_devices the body of GET /api/install/devices,
     presets the body of GET /api/presets."""
     data = FreedoData(
+        serial_errors=health.get("serialErrors"),
+        radio_diagnostics={
+            "started_at": health.get("startedAt"),
+            "fsctrl0": health.get("fsctrl0"),
+            "calibration": (health.get("calibration") or {}).get("state"),
+            "radio_error": bool(health.get("radioError")),
+            "airtime_deferring": (health.get("airtime") or {}).get("deferring"),
+        },
         boiler=dict(boiler or {}),
         settings=dict(settings or {}),
         away=bool((home or {}).get("away")),
