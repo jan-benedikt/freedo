@@ -211,8 +211,17 @@ func bannerBuild(banner string) string {
 	if !ok {
 		return banner
 	}
-	return strings.TrimSuffix(rest, ")")
+	build, _, _ := strings.Cut(rest, ")")
+	return build
 }
+
+// The add-on ships a WROOM image. Never select it for a known C6 bridge.
+func isC6Bridge(banner string) bool {
+	build := bannerBuild(banner)
+	return strings.HasPrefix(build, "c6-") || strings.HasPrefix(build, "c6.")
+}
+
+var errC6Manual = errors.New("ESP32-C6 requires its own firmware and manual Wi-Fi setup")
 
 var buildVersion = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$`)
 
@@ -277,6 +286,10 @@ func (d *daemon) bridgeFirmwareView() map[string]any {
 		other := needsFirmware.Load() || live != nil && f.image.Banner != *live
 		view["install"] = d.mode != "live" && !f.running && other && f.canInstall()
 	}
+	if live != nil && isC6Bridge(*live) {
+		view["update"], view["newer"], view["install"], view["web_flash"], view["link"] = false, false, false, false, false
+	}
+
 	switch {
 	case f.running:
 		view["state"], view["percent"] = "running", f.percent
@@ -308,6 +321,10 @@ func (d *daemon) postBridgeFirmware(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.bridgeFW.image == nil {
 		writeErr(w, http.StatusConflict, "this freedo comes with no bridge firmware")
+		return
+	}
+	if live := liveBanner.Load(); live != nil && isC6Bridge(*live) {
+		writeErr(w, http.StatusConflict, errC6Manual.Error())
 		return
 	}
 	view := d.bridgeFirmwareView()
@@ -397,6 +414,14 @@ func (d *daemon) writeBridge(ctx context.Context, port string) error {
 		f.percent = percent
 	}
 	br, err := reachBridge(ctx, port)
+	if err == nil && isC6Bridge(br.Banner()) {
+		br.Close()
+		return errC6Manual
+	}
+	var old *cc1101.FirmwareError
+	if errors.As(err, &old) && isC6Bridge(old.Banner) {
+		return errC6Manual
+	}
 	// Only a board that takes no update over the link gets the installation: one with no usable
 	// firmware, or with one that refuses the first request of an update. After a failed update the
 	// bridge goes back to its previous firmware, and an installation would remove that one.

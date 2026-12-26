@@ -327,3 +327,30 @@ func TestBridgeFirmwareOlderImage(t *testing.T) {
 		}
 	}
 }
+
+func TestC6RequiresManualUpgrade(t *testing.T) {
+	for _, banner := range []string{
+		"CC1101BRIDGE v2.11 (c6.4-net) rst=1 up=10",
+		"CC1101BRIDGE v2.11 (c6-0.12.3-net) rst=1",
+		"CC1101BRIDGE v2.11 (c6-0.12.3-usb) rst=1",
+	} {
+		t.Run(banner, func(t *testing.T) {
+			d := updateDaemon(t, banner, nil)
+			for _, k := range []string{"update", "newer", "install", "web_flash", "link"} {
+				if d.bridgeFirmwareView()[k] != false {
+					t.Errorf("%s unexpectedly enabled", k)
+				}
+			}
+			if code := postUpdate(d); code != http.StatusConflict {
+				t.Errorf("status = %d", code)
+			}
+			if err := d.writeBridge(context.Background(), "port"); !errors.Is(err, errC6Manual) {
+				t.Fatalf("error = %v", err)
+			}
+			d.mode = "mock"
+			if d.bridgeFirmwareView()["install"] != false {
+				t.Fatal("install enabled for known C6")
+			}
+		})
+	}
+}
