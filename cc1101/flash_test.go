@@ -104,7 +104,7 @@ func TestSketchFlashContract(t *testing.T) {
 			t.Errorf("ota.h does not say %q", want)
 		}
 	}
-	for _, want := range []string{"CMD_FLASH = 0x14", "configured = true;\n      ota::accept();"} {
+	for _, want := range []string{"CMD_FLASH = 0x14", "configured = true;\n#if BRIDGE_NETWORK\n      ota::accept();\n#endif"} {
 		if !strings.Contains(string(ino), want) {
 			t.Errorf("the sketch does not say %q", want)
 		}
