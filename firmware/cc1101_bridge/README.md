@@ -512,6 +512,67 @@ arduino-cli upload --fqbn esp32:esp32:esp32 -p /dev/ttyUSB0 \
 
 Stop the daemon before you flash. One coordinator unit transmits at a time.
 
+### ESP32-C6 with CC1101 (experimental)
+
+The C6 is single-core and uses the native USB Serial/JTAG controller, not the UART.
+Use this wiring on the C6 board (3.3 V CC1101 only):
+
+| CC1101 | ESP32-C6 GPIO |
+| --- | ---: |
+| SCK | 18 |
+| MOSI | 23 |
+| MISO | 21 |
+| CSN | 22 |
+| GDO0 | 19 |
+| GDO2 | 20 |
+| VCC | 3.3 V |
+| GND | GND |
+
+The C6 never probes SX1276 pins. Its radio and link tasks share core 0 and
+the radio's GDO interrupts stay disabled after a reset until the host
+loads and confirms the register set. USB writes have a bounded retry
+window and account for short writes. The protocol is still v2.11.
+
+For a 16 MB flash board, build the USB-only variant (the default) or the
+experimental network variant:
+
+```sh
+arduino-cli compile --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,FlashSize=16M --output-dir out-c6-usb firmware/cc1101_bridge
+arduino-cli compile --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,FlashSize=16M --build-property 'compiler.cpp.extra_flags=-DBRIDGE_NETWORK=1' --output-dir out-c6-net firmware/cc1101_bridge
+```
+
+CI builds both variants as separate release artifacts with `-c6-usb` and
+`-c6-net` in the filenames and C6-specific PING banners. The add-on still
+ships the standard WROOM image. Do not use the dashboard's firmware install,
+update or Wi-Fi migration on the C6. The daemon disables these actions for
+a recognized C6 banner. Flash the matching C6 image manually using esptool
+with `--chip esp32c6`. Before writing an application image, verify the bootloader,
+partition table and currently active application partition, and back it up.
+A merged image replaces those settings and erases saved Wi-Fi credentials.
+
+For the network build, use the setup page from the section below with
+BOOT on GPIO9, or configure the bridge via USB with `freedo-dev wifi`.
+Set `bridge_address` and `bridge_key` directly in the add-on options, and
+clear `serial_port`. The USB-only build excludes Wi-Fi, TCP and OTA.
+Network OTA through the dashboard is not supported on C6.
+
+C6 PING diagnostics include reset reason (`rst`), uptime in seconds (`up`),
+USB responses dropped (`drop`), short USB writes (`short`), detected CC1101
+resets (`cc`), current and minimum free heap (`heap`, `minheap`), and the last
+radio command step before a task watchdog reset (`prev`, hexadecimal, if
+retained in RTC memory). In `prev`, the high byte is the command and the
+low byte marks entry (00), return (ff), or reset steps 01–03. It is a clue,
+not a diagnosis.
+
+The two-second watchdog and the upstream airtime budget are unchanged.
+The C6 network link shares its processor with the radio and has not been
+validated on all hardware or RF conditions. Do not assume it solves missed
+CSL anchors or airtime exhaustion. Confirm live operation and setpoint
+reports for each valve before relying on it for heating.
+
+Run the host-side synthetic tests with
+`python3 firmware/cc1101_bridge/tests/test_c6.py`.
+
 ### Flash a released image
 
 Each release has the files `freedo-cc1101-bridge-<version>.bin` (the application),

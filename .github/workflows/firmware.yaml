@@ -50,11 +50,27 @@ jobs:
             firmware/cc1101_bridge
       - name: The banner carries the version
         run: strings -a out/cc1101_bridge.ino.bin | grep -Fx "CC1101BRIDGE v2.11 (${VERSION})"
+      - name: Compile C6 USB and network firmware
+        run: |
+          for mode in usb net; do
+            network=0
+            if [ "$mode" = net ]; then network=1; fi
+            arduino-cli compile --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,FlashSize=16M --output-dir "out-c6-$mode" \
+              --build-property "compiler.cpp.extra_flags=-DFIRMWARE_BUILD=c6-${VERSION}-$mode -DBRIDGE_NETWORK=$network" \
+              firmware/cc1101_bridge
+            strings -a "out-c6-$mode/cc1101_bridge.ino.bin" | grep -Fx "CC1101BRIDGE v2.11 (c6-${VERSION}-$mode)"
+          done
+      - name: Test C6 helpers
+        run: python3 firmware/cc1101_bridge/tests/test_c6.py
       - name: Name the files
         run: |
           mkdir dist
           cp out/cc1101_bridge.ino.bin "dist/freedo-cc1101-bridge-${VERSION}.bin"
           cp out/cc1101_bridge.ino.merged.bin "dist/freedo-cc1101-bridge-${VERSION}-merged.bin"
+          for mode in usb net; do
+            cp "out-c6-$mode/cc1101_bridge.ino.bin" "dist/freedo-cc1101-bridge-${VERSION}-c6-$mode.bin"
+            cp "out-c6-$mode/cc1101_bridge.ino.merged.bin" "dist/freedo-cc1101-bridge-${VERSION}-c6-$mode-merged.bin"
+          done
           cd dist
           sha256sum -- *.bin > SHA256SUMS
       - uses: actions/upload-artifact@v7.0.2

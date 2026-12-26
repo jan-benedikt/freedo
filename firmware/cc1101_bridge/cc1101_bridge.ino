@@ -42,7 +42,24 @@
 #include "freertos/task.h"
 #include "mbedtls/aes.h"
 
+// USB Serial/JTAG is the C6 transport. Wi-Fi can be omitted from that build.
+#if CONFIG_IDF_TARGET_ESP32C6
+#if !ARDUINO_USB_CDC_ON_BOOT || !ARDUINO_USB_MODE
+#error "ESP32-C6 requires native USB Serial/JTAG CDC on boot"
+#endif
+#include "esp_system.h"
+#include "esp_attr.h"
+#ifndef BRIDGE_NETWORK
+#define BRIDGE_NETWORK 0
+#endif
+RTC_NOINIT_ATTR static volatile uint32_t lastStep;
+static uint16_t prevStep;
+#else
 #include "crystal.h"
+#ifndef BRIDGE_NETWORK
+#define BRIDGE_NETWORK 1
+#endif
+#endif
 
 // ---------------------------------------------------------------- board wiring
 
@@ -50,6 +67,11 @@
 static int PIN_SCK = 18;
 static int PIN_MISO = 21;  // moved off GPIO19 (suspected dead input)
 static int PIN_MOSI = 23;
+#if CONFIG_IDF_TARGET_ESP32C6
+static int PIN_CS = 22;
+static int PIN_GDO0 = 19;
+static int PIN_GDO2 = 20;
+#else
 static int PIN_CS = 5;
 static int PIN_GDO0 = 25;
 static int PIN_GDO2 = 26;
@@ -64,6 +86,7 @@ static const int SX_PIN_DIO0 = 26;
 static const int SX_PIN_DIO1 = 33;
 static const int SX_PIN_RESET[] = {23, 14};
 
+#endif
 static const uint8_t CC_FIND_TRIES = 3;
 static const uint32_t CC_FIND_WAIT_MS = 20;
 
@@ -79,7 +102,15 @@ static const size_t SERIAL_TX_BUF = 2048;
 // PING banner. The level is the serial protocol level. A release build adds the release
 // version with -DFIRMWARE_BUILD=<version> (unquoted), a local build reads "dev".
 #ifndef FIRMWARE_BUILD
+#if CONFIG_IDF_TARGET_ESP32C6
+#if BRIDGE_NETWORK
+#define FIRMWARE_BUILD c6-dev-net
+#else
+#define FIRMWARE_BUILD c6-dev-usb
+#endif
+#else
 #define FIRMWARE_BUILD dev
+#endif
 #endif
 #define BANNER_STR_(x) #x
 #define BANNER_STR(x) BANNER_STR_(x)
@@ -352,7 +383,11 @@ static const uint32_t RADIO_STACK = 8192;
 static const uint32_t SERIAL_STACK = 8192;  // the GCM and the Wi-Fi start run on it
 static const UBaseType_t RADIO_PRIO = 3;
 static const UBaseType_t SERIAL_PRIO = 3;
+#if CONFIG_IDF_TARGET_ESP32C6
+static const int RADIO_CORE = 0;
+#else
 static const int RADIO_CORE = 1;
+#endif
 static const int SERIAL_CORE = 0;
 static const uint32_t WDT_TIMEOUT_MS = 2000;
 
@@ -596,6 +631,11 @@ static uint16_t coordPhase;
 // detects. The host sets it with CMD_CONFIGURED once its register set is loaded.
 // A chip with reset values must not transmit: FREQ2..0 is 800 MHz there.
 static bool configured;
+#if CONFIG_IDF_TARGET_ESP32C6
+// Diagnostics are part of PING, never unsolicited bytes on the binary link.
+static std::atomic<uint32_t> txDrops{0}, txShort{0};
+static uint32_t chipResets = 0;
+#endif
 static bool hostLapsed;
 static uint64_t lastIocfgCheckUs;
 
@@ -874,7 +914,20 @@ static void ccEnsureRx() {
 }
 
 // Manual power-on reset, CC1101 datasheet 19.1.2, then quiet GDO pins.
+#if CONFIG_IDF_TARGET_ESP32C6
+static void markStep(uint16_t step) { lastStep = 0xc6400000UL | step; }
+static bool gdoAttached = false;
+static void gateGdo() {
+  if (!gdoAttached) return;
+  gpio_intr_disable((gpio_num_t)PIN_GDO0);
+  gpio_intr_disable((gpio_num_t)PIN_GDO2);
+}
+#endif
 static void manualReset() {
+#if CONFIG_IDF_TARGET_ESP32C6
+  gateGdo();
+  markStep(0x0401);
+#endif
   configured = false;
   spiUseFast(false);
   if (sx1276::active) {
@@ -889,7 +942,13 @@ static void manualReset() {
     SPI.beginTransaction(spiSlow);
     csLow();
     delayMicroseconds(SPI_SLOW_SETTLE_US);
+#if CONFIG_IDF_TARGET_ESP32C6
+    markStep(0x0402);
+#endif
     SPI.transfer(CC_SRES);
+#if CONFIG_IDF_TARGET_ESP32C6
+    markStep(0x0403);
+#endif
     delayMicroseconds(SPI_SLOW_SETTLE_US);
     csHigh();
     SPI.endTransaction();
@@ -987,6 +1046,10 @@ static bool ccTxFailed() {
 static bool ccQuietIfReset() {
   if (ccReadReg(CC_IOCFG0) != GDO_RESET_VALUE) return false;
   if (ccReadReg(CC_IOCFG0) != GDO_RESET_VALUE) return false;
+#if CONFIG_IDF_TARGET_ESP32C6
+  gateGdo();
+  ++chipResets;
+#endif
   ccWriteReg(CC_IOCFG0, GDO_CFG_LOW);
   ccWriteReg(CC_IOCFG2, GDO_CFG_LOW);
   configured = false;
@@ -2602,9 +2665,11 @@ static bool cmdNeedsConfigured(uint8_t cmd) {
   }
 }
 
+#if BRIDGE_NETWORK
 #include "link_tcp.h"
 #include "wifi_portal.h"
 #include "ota.h"
+#endif
 
 static void execCommand(CmdMsg *msg) {
   uint8_t *p = msg->payload;
@@ -2615,7 +2680,15 @@ static void execCommand(CmdMsg *msg) {
   }
   switch (msg->cmd) {
     case CMD_PING: {
+#if CONFIG_IDF_TARGET_ESP32C6
+      char s[192];
+      snprintf(s, sizeof s, "%s rst=%u up=%lu drop=%lu short=%lu cc=%lu heap=%lu minheap=%lu prev=%04x",
+               BANNER, (unsigned)esp_reset_reason(), (unsigned long)(esp_timer_get_time()/1000000),
+               (unsigned long)txDrops.load(), (unsigned long)txShort.load(),
+               (unsigned long)chipResets, (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMinFreeHeap(), (unsigned)prevStep);
+#else
       const char *s = BANNER;
+#endif
       sendResp(ST_OK, (const uint8_t *)s, strlen(s));
       break;
     }
@@ -2771,8 +2844,20 @@ static void execCommand(CmdMsg *msg) {
         sendResp(ST_BAD_ARGS, nullptr, 0);
         break;
       }
+#if CONFIG_IDF_TARGET_ESP32C6
+      if (ccReadReg(CC_IOCFG0) != 0x07 || ccReadReg(CC_IOCFG2) != 0x00 ||
+          gpio_intr_enable((gpio_num_t)PIN_GDO2) != ESP_OK ||
+          gpio_intr_enable((gpio_num_t)PIN_GDO0) != ESP_OK) {
+        gateGdo();
+        configured = false;
+        sendResp(ST_NOT_READY, nullptr, 0);
+        break;
+      }
+#endif
       configured = true;
+#if BRIDGE_NETWORK
       ota::accept();
+#endif
       sendResp(ST_OK, nullptr, 0);
       break;
     }
@@ -2803,6 +2888,7 @@ static void execCommand(CmdMsg *msg) {
       sendResp(ST_OK, p, 1);
       break;
     }
+#if BRIDGE_NETWORK
     case CMD_WIFI: {
       // Query: empty. Store: op 1 and the settings, or op 1 alone to clear them. Op 2 opens the
       // setup page. USB only, so a network host cannot move the bridge to another network or key.
@@ -2825,6 +2911,7 @@ static void execCommand(CmdMsg *msg) {
       sendResp(ST_OK, out, sizeof(out));
       break;
     }
+#endif
     case CMD_AIRTIME: {
       // 122 bytes load the buckets. 126 bytes load them and set the budget in ms, uint32 big endian.
       if (len != 0 && len != 2 * AIR_BUCKETS && len != 2 * AIR_BUCKETS + 4) {
@@ -2850,6 +2937,7 @@ static void execCommand(CmdMsg *msg) {
       sendResp(ST_OK, out, sizeof(out));
       break;
     }
+#if BRIDGE_NETWORK
     case CMD_FLASH: {
       // The radio keeps quiet during an update: no queued job starts between two blocks.
       coordKnown = false;
@@ -2861,6 +2949,7 @@ static void execCommand(CmdMsg *msg) {
       sendResp(ok ? ST_OK : ST_BAD_ARGS, out, sizeof(out));
       break;
     }
+#endif
     default: sendResp(ST_BAD_CMD, nullptr, 0); break;
   }
 }
@@ -2902,10 +2991,14 @@ static uint32_t radioWaitMs() {
 static void radioTask(void *) {
   esp_task_wdt_add(nullptr);
   rxReset();  // the chip stays where the reset left it until the host sets it up
+#if BRIDGE_NETWORK
   ota::begin();
+#endif
   for (;;) {
     esp_task_wdt_reset();
+#if BRIDGE_NETWORK
     ota::poll();
+#endif
     CmdMsg *msg = nullptr;
     bool have = xQueuePeek(qCmd, &msg, 0) == pdTRUE;
     exclusiveWaiting = have && cmdNeedsRadio(msg->cmd);
@@ -2914,7 +3007,13 @@ static void radioTask(void *) {
     if (have && (!exclusiveWaiting || !txn.active)) {
       xQueueReceive(qCmd, &msg, 0);
       exclusiveWaiting = false;
+#if CONFIG_IDF_TARGET_ESP32C6
+      markStep((uint16_t)msg->cmd << 8);
+#endif
       execCommand(msg);
+#if CONFIG_IDF_TARGET_ESP32C6
+      markStep(((uint16_t)msg->cmd << 8) | 0xff);
+#endif
       hostRequestMs.store(nowMs32(), std::memory_order_relaxed);
       xQueueSend(qCmdFree, &msg, portMAX_DELAY);
       continue;
@@ -2929,15 +3028,36 @@ static void radioTask(void *) {
 // The link the last host spoke on. Replies go back to it.
 static bool linkTcp = false;
 // The last byte of a USB host. It keeps the network out while that host runs the bridge.
+#if BRIDGE_NETWORK
 static uint64_t usbByteUs = 0;
+#endif
 
 // A host that stops reading fills the 2048-byte TX buffer, and a blocking
 // Serial.write there would let the 2 s task watchdog reboot the bridge.
 static void serialWriteAll(const uint8_t *p, size_t n) {
-  if (linkTcp) {
-    tcplink::write(p, n);
-    return;
+#if BRIDGE_NETWORK
+  if (linkTcp) { tcplink::write(p, n); return; }
+#endif
+#if CONFIG_IDF_TARGET_ESP32C6
+  const uint64_t start = nowUs();
+  size_t off = 0;
+  while (off < n) {
+    if (nowUs() - start >= 250000ULL) {
+      ++txDrops;
+      return;
+    }
+    int room = Serial.availableForWrite();
+    if (room <= 0) { vTaskDelay(1); continue; }
+    size_t chunk = n-off;
+    if (chunk > (size_t)room) chunk = (size_t)room;
+    size_t sent = Serial.write(p+off, chunk);
+    if (sent > chunk) { ++txDrops; return; }
+    if (sent < chunk) ++txShort;
+    if (!sent) { vTaskDelay(1); continue; }
+    off += sent;
+    esp_task_wdt_reset();
   }
+#else
   size_t off = 0;
   while (off < n) {
     esp_task_wdt_reset();
@@ -2951,6 +3071,7 @@ static void serialWriteAll(const uint8_t *p, size_t n) {
     Serial.write(p + off, chunk);
     off += chunk;
   }
+#endif
 }
 
 static void serialDrainOut() {
@@ -2971,6 +3092,7 @@ static void serialReject(uint8_t status) {
 
 // One byte from the link in use, -1 without one. USB wins: the start of a request there ends
 // a TCP session, so a wrong network setting never locks the owner out.
+#if BRIDGE_NETWORK
 static int linkRead() {
   bool idle = nowMs32() - hostRequestMs.load(std::memory_order_relaxed) > HOST_TIMEOUT_MS;
   int c = Serial.read();
@@ -2990,6 +3112,10 @@ static int linkRead() {
   else if (linkTcp && !tcplink::authed) linkTcp = false;
   return c;
 }
+
+#else
+static int linkRead() { return Serial.read(); }
+#endif
 
 // Read one byte, servicing the outbound queue while the host is quiet. Returns
 // -1 once the deadline passes.
@@ -3127,12 +3253,15 @@ static void spiStart() {
   gpio_set_drive_capability((gpio_num_t)PIN_CS, GPIO_DRIVE_CAP_0);
 }
 
+#if !CONFIG_IDF_TARGET_ESP32C6
 static void spiStop() {
   SPI.end();
   pinMode(PIN_SCK, INPUT);
   pinMode(PIN_MOSI, INPUT);
   pinMode(PIN_CS, INPUT);
 }
+
+#endif
 
 // Reset the chip on the CC1101 wiring and see whether it took the two registers. An open MISO
 // line cannot return what was written. A CC1101 that is slow to start gets more tries, because
@@ -3149,6 +3278,7 @@ static bool cc1101Present() {
 // Look for an SX1276 on the pins of its board. On a CC1101 board these are its CS as SCK and its
 // SCK as CS. The CC1101 then sees one clock edge at most while it is selected, never a byte. Its
 // MOSI is a reset line of the SX1276 board, and only a chip that passed the probe gets a reset.
+#if !CONFIG_IDF_TARGET_ESP32C6
 static bool sx1276Present() {
   const int cc[] = {PIN_SCK, PIN_MISO, PIN_MOSI, PIN_CS, PIN_GDO0, PIN_GDO2};
   PIN_SCK = SX_PIN_SCK;
@@ -3176,25 +3306,42 @@ static bool sx1276Present() {
   return false;
 }
 
+#endif
+
 // Find the radio. A board that answers as neither stays on the CC1101 wiring, and the host
 // reports the fault.
 static void radioStart() {
   spiStart();
+#if CONFIG_IDF_TARGET_ESP32C6
+  // Never probe unrelated pins on this board.
+  if (!cc1101Present()) manualReset();
+#else
   if (cc1101Present()) return;
   spiStop();
   if (sx1276Present()) return;
   spiStart();
   manualReset();
+#endif
 }
 
 void setup() {
+#if CONFIG_IDF_TARGET_ESP32C6
+  prevStep = (esp_reset_reason() == ESP_RST_TASK_WDT && (lastStep >> 16) == 0xc640) ? (uint16_t)lastStep : 0;
+  markStep(0);
+#else
   crystal::begin();
+#endif
   Serial.setRxBufferSize(SERIAL_RX_BUF);
   Serial.setTxBufferSize(SERIAL_TX_BUF);
   // The core clocks a UART at 250000 baud or less from the 1 MHz reference tick. At 230400 the
   // divisor is 4.3 and a CH340 adapter garbled 28 of 100 replies. The 80 MHz APB clock gave none.
+#if !CONFIG_IDF_TARGET_ESP32C6
   Serial.setClockSource(UART_CLK_SRC_APB);
+#endif
   Serial.begin(SERIAL_BAUD);
+#if CONFIG_IDF_TARGET_ESP32C6
+  Serial.setTxTimeoutMs(5);
+#endif
 
   radioStart();
 
@@ -3204,19 +3351,31 @@ void setup() {
   mbedtls_aes_init(&pairWin.aes);
   wdtInit();
   queuesInit();
+#if BRIDGE_NETWORK
   tcplink::begin();
   portal::begin();
+#endif
 
+#if CONFIG_IDF_TARGET_ESP32C6
+  attachInterrupt(digitalPinToInterrupt(PIN_GDO0), gdo0Isr, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(PIN_GDO2), gdo2Isr, CHANGE);
+  gdoAttached = true;
+  gateGdo();
+#endif
   xTaskCreatePinnedToCore(radioTask, "radio", RADIO_STACK, nullptr, RADIO_PRIO, &radioTaskHandle,
                           RADIO_CORE);
   xTaskCreatePinnedToCore(serialTask, "serial", SERIAL_STACK, nullptr, SERIAL_PRIO, nullptr,
                           SERIAL_CORE);
 
+#if !CONFIG_IDF_TARGET_ESP32C6
   attachInterrupt(digitalPinToInterrupt(PIN_GDO0), gdo0Isr, CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_GDO2), gdo2Isr, CHANGE);
+#endif
 }
 
 void loop() {
+#if BRIDGE_NETWORK
   portal::pollButton();
+#endif
   vTaskDelay(pdMS_TO_TICKS(100));
 }
