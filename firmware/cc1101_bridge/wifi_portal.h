@@ -13,11 +13,6 @@
 
 namespace portal {
 
-#if CONFIG_IDF_TARGET_ESP32C6
-static const int PIN_BUTTON = 9;
-#else
-static const int PIN_BUTTON = 0;              // BOOT on the boards of the README
-#endif
 static const uint32_t HOLD_MS = 3000;         // the button opens the access point when it is
 static const uint32_t HOLD_MAX_MS = 10000;    // released after a time between these two
 static const uint32_t OPEN_MS = 600000;       // the access point closes after this

@@ -4,7 +4,7 @@ source=(Path(__file__).resolve().parents[1]/'cc1101_bridge.ino').read_text()
 fn=source[source.index('static void serialWriteAll('):source.index('static void serialDrainOut()')]
 assert 'off += sent' in fn
 cpp="""
-#define CONFIG_IDF_TARGET_ESP32C6 1
+#define BRIDGE_NATIVE_USB 1
 #define BRIDGE_NETWORK 0
 #include <cstdint>
 #include <cstddef>
@@ -44,12 +44,12 @@ with tempfile.TemporaryDirectory() as d:
  subprocess.run(['c++','-std=c++17','-x','c++','-','-o',str(p)],input=cpp,text=True,check=True)
  subprocess.run([p],timeout=5,check=True)
 
-# Exercise the exact C6 configuration handler with fake register/interrupt I/O.
+# Exercise the CC1101 configuration handler with fake register/interrupt I/O.
 s=(Path(__file__).resolve().parents[1]/'cc1101_bridge.ino').read_text()
 assert s.index('gateGdo();',s.index('static void manualReset')) < s.index('SPI.transfer(CC_SRES)')
 assert s.index('gateGdo();',s.index('void setup()')) < s.index('xTaskCreatePinnedToCore(radioTask')
 code="""
-#define CONFIG_IDF_TARGET_ESP32C6 1
+#define BRIDGE_CC1101_ONLY 1
 #define BRIDGE_NETWORK 0
 #include <cassert>
 using gpio_num_t=int;

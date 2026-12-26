@@ -50,7 +50,7 @@ jobs:
             firmware/cc1101_bridge
       - name: The banner carries the version
         run: strings -a out/cc1101_bridge.ino.bin | grep -Fx "CC1101BRIDGE v2.11 (${VERSION})"
-      - name: Compile C6 USB and network firmware
+      - name: Compile native USB and network firmware
         run: |
           for mode in usb net; do
             network=0
@@ -60,8 +60,8 @@ jobs:
               firmware/cc1101_bridge
             strings -a "out-c6-$mode/cc1101_bridge.ino.bin" | grep -Fx "CC1101BRIDGE v2.11 (c6-${VERSION}-$mode)"
           done
-      - name: Test C6 helpers
-        run: python3 firmware/cc1101_bridge/tests/test_c6.py
+      - name: Test USB writes and radio interrupts
+        run: python3 firmware/cc1101_bridge/tests/test_bridge.py
       - name: Name the files
         run: |
           mkdir dist

@@ -136,9 +136,9 @@ ends counts as a request, so a long `CMD_RECV` or `CMD_STREAM` does not trigger
 the timeout.
 
 **Two tasks.** `serialTask` on core 0 parses requests and writes every response
-byte. `radioTask` on core 1 owns SPI and all radio state. No other code touches
-SPI. The serial port is never left unread while the radio works, so a 1024-byte
-request cannot overrun the UART buffer. The receive buffer is 2048 bytes.
+byte. `radioTask` owns SPI and all radio state. It runs on core 1 on
+dual-core builds and shares core 0 with the link on single-core builds. The 2048-byte
+receive buffer holds a complete request with a 1024-byte payload.
 
 **One state machine.** The states are IDLE, RX, WAKE, ACK and FOLLOW. The queue, the
 synchronous `CMD_CSLTX` and the `CMD_RABURST` wake burst all run as a job on it.
@@ -418,11 +418,11 @@ neighbour lists. Static RAM is 64460 bytes. The pool holds four full batches at 
 that finds the pool short answers `0x19`, the same status as a full neighbour
 queue.
 
-**Watchdog.** Both tasks subscribe to `esp_task_wdt` with a 2 s timeout, so a
-hang reboots the bridge. The idle task subscription is off, because the radio
-task busy-waits on core 1 during a wake burst. A host that stops reading does not
-trip the watchdog: the serial task writes in chunks that fit the free space of
-the TX buffer.
+**Watchdog.** Both tasks subscribe to `esp_task_wdt` with a 2 s timeout.
+The radio task busy-waits during a wake burst, so the sketch requests no
+idle task subscription. The serial task limits writes to the free space in
+the TX buffer. With native USB it stops retrying a stalled response after
+250 ms.
 
 **Defensive limits.** Every FIFO read clamps to 64 bytes. A request longer than
 1024 bytes is answered `0xE1` and dropped. A payload read has an inter-byte
@@ -450,7 +450,7 @@ baud. The board has no flow control line, and the CH340 datasheet advises flow c
 or a lower rate from 500 kbaud in both directions. The point of loss inside the USB
 stack is not measured.
 
-The firmware clocks the UART from the 80 MHz APB clock. The ESP32 core clocks a UART at
+On UART boards the firmware clocks the UART from the 80 MHz APB clock. The ESP32 core clocks a UART at
 250000 baud or less from a 1 MHz reference tick, and at 230400 baud that clock gave a
 divisor of 4.3: a CH340 adapter garbled 28 of 100 PING replies, and the same rate was
 clean from APB. 115200 baud was clean from either clock. The core uses APB above 250000
@@ -488,7 +488,7 @@ arduino-cli core install esp32:esp32@3.3.11 \
   --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
 ```
 
-The board is the ESP32 Dev Module, `esp32:esp32:esp32`. It matches the ESP32 DevKit
+The standard profile uses the ESP32 Dev Module, `esp32:esp32:esp32`. It matches the ESP32 DevKit
 (WROOM-32, 30-pin) of the wiring below. CI compiles the sketch for this board on every
 change. Compile:
 
@@ -513,51 +513,42 @@ arduino-cli upload --fqbn esp32:esp32:esp32 -p /dev/ttyUSB0 \
 
 Stop the daemon before you flash. One coordinator unit transmits at a time.
 
-### ESP32-C6 with CC1101 (experimental)
+### Board profiles and transports
 
-The C6 is single-core and uses the native USB Serial/JTAG controller, not the UART.
-Use this wiring on the C6 board (3.3 V CC1101 only):
+[Board profiles](bridge_board.h) select the transport, radio wiring, BOOT
+button, diagnostics and network default. The [native USB wiring and build
+commands](ESP32-C6.md) apply to the experimental 16 MB board. Check the chip,
+flash size and pins before choosing an image. A transport option alone does
+not add support for another board.
 
-| CC1101 | ESP32-C6 GPIO |
-| --- | ---: |
-| SCK | 18 |
-| MOSI | 23 |
-| MISO | 21 |
-| CSN | 22 |
-| GDO0 | 19 |
-| GDO2 | 20 |
-| VCC | 3.3 V |
-| GND | GND |
+| Profile | Host link | Radio detection | Network default |
+| --- | --- | --- | --- |
+| Standard | UART via a USB adapter | CC1101, then SX1276 | On |
+| Native USB | USB Serial/JTAG CDC | CC1101 only | Off |
 
-The C6 never probes SX1276 pins. Its radio and link tasks share core 0 and
-the radio's GDO interrupts stay disabled after a reset until the host
-loads and confirms the register set. USB writes have a bounded retry
-window and account for short writes. The protocol is still v2.11.
+Set `-DBRIDGE_NETWORK=0` to omit Wi-Fi, TCP and OTA or `-DBRIDGE_NETWORK=1`
+to include them. Both builds retain the local serial link. In a CC1101-only
+profile, the bridge skips the SX1276 probe and keeps GDO interrupts off
+after reset until the host confirms the register set. The host protocol
+stays at v2.11.
 
-For a 16 MB flash board, build the USB-only variant (the default) or the
-experimental network variant:
+#### Manual setup
 
-```sh
-arduino-cli compile --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,FlashSize=16M --output-dir out-c6-usb firmware/cc1101_bridge
-arduino-cli compile --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,FlashSize=16M --build-property 'compiler.cpp.extra_flags=-DBRIDGE_NETWORK=1' --output-dir out-c6-net firmware/cc1101_bridge
-```
+The add-on ships the standard network image. Builds that need their own
+image or link setup report `manual=1` after the PING build identifier.
+The daemon then disables dashboard installation, updates and Wi-Fi migration.
+Use the matching board image and chip option. Before writing an application
+image, check and back up the bootloader, partition table and active application
+partition. A merged image replaces those settings and erases saved Wi-Fi
+credentials.
 
-CI builds both variants as separate release artifacts with `-c6-usb` and
-`-c6-net` in the filenames and C6-specific PING banners. The add-on still
-ships the standard WROOM image. Do not use the dashboard's firmware install,
-update or Wi-Fi migration on the C6. The daemon disables these actions for
-a recognized C6 banner. Flash the matching C6 image manually using esptool
-with `--chip esp32c6`. Before writing an application image, verify the bootloader,
-partition table and currently active application partition, and back it up.
-A merged image replaces those settings and erases saved Wi-Fi credentials.
+For a network build with manual setup, use the setup page or `freedo-dev wifi`
+over the local serial link. Set `bridge_address` and `bridge_key` directly
+in the add-on options and clear `serial_port`.
 
-For the network build, use the setup page from the section below with
-BOOT on GPIO9, or configure the bridge via USB with `freedo-dev wifi`.
-Set `bridge_address` and `bridge_key` directly in the add-on options, and
-clear `serial_port`. The USB-only build excludes Wi-Fi, TCP and OTA.
-Network OTA through the dashboard is not supported on C6.
+#### Runtime diagnostics
 
-C6 PING diagnostics include reset reason (`rst`), uptime in seconds (`up`),
+Profiles with diagnostics append the reset reason (`rst`), uptime in seconds (`up`),
 USB responses dropped (`drop`), short USB writes (`short`), detected CC1101
 resets (`cc`), current and minimum free heap (`heap`, `minheap`), and the last
 radio command step before a task watchdog reset (`prev`, hexadecimal, if
@@ -565,18 +556,33 @@ retained in RTC memory). In `prev`, the high byte is the command and the
 low byte marks entry (00), return (ff), or reset steps 01–03. It is a clue,
 not a diagnosis.
 
-The two-second watchdog and the upstream airtime budget are unchanged.
-The C6 network link shares its processor with the radio and has not been
-validated on all hardware or RF conditions. Do not assume it solves missed
-CSL anchors or airtime exhaustion. Confirm live operation and setpoint
-reports for each valve before relying on it for heating.
-
 Run the host-side synthetic tests with
-`python3 firmware/cc1101_bridge/tests/test_c6.py`.
+`python3 firmware/cc1101_bridge/tests/test_bridge.py`.
+
+#### Stability check
+
+On a single core, network traffic competes with the radio for processor time.
+Keep the two-second watchdog, CSL timing and airtime budget fixed during
+comparisons. Verify live operation and setpoint reports for each valve
+before relying on the bridge for heating.
+
+Run the USB-only build for 24–48 hours, then repeat with the network build
+over Wi-Fi. Keep the same board, placement, antenna, stored calibration and
+airtime settings. Use one daemon. A second USB client can reset the board
+or take over a TCP session. Record the daemon's opening PING at each start
+and reconnect. Check uptime, reset reason, CC1101 resets and USB drops
+within each boot. A short write can recover without losing a response.
+
+Compare ACKs per attempted CSL transmission for each valve, missed anchors,
+bad CRCs, RSSI and confirmed setpoint reports. Count airtime deferrals
+separately. Check whether failures coincide with link errors, a reconnect,
+a receiver calibration write or a synthesizer lock failure. Wi-Fi RSSI
+describes the network link. Use CC1101 frame RSSI for the valves.
 
 ### Flash a released image
 
-Each release has the files `freedo-cc1101-bridge-<version>.bin` (the application),
+For the standard ESP32 board each release includes
+`freedo-cc1101-bridge-<version>.bin` (the application),
 `freedo-cc1101-bridge-<version>-merged.bin` (bootloader, partition table and
 application in one image) and `SHA256SUMS`. Check the image against `SHA256SUMS`, then
 write the merged image at offset 0 with esptool 5:
@@ -594,6 +600,9 @@ application partition, and an image at `0x10000` then does not start. Write the 
 write `boot_app0.bin` of the core at `0xE000` too. The merged image erases the Wi-Fi settings.
 
 ### Install from the dashboard
+
+These instructions apply to boards compatible with the standard image. A blank
+board has no PING banner, so verify its target before starting an installation.
 
 freedo can write the first firmware itself when the board is on USB at the host of the daemon. Set the
 serial port, then open Settings in the dashboard and select "Install firmware". This needs the merged
@@ -632,7 +641,7 @@ VERSION `0x04` or `0x14` for a live CC1101 and `0x12` for an SX1276.
 
 ## SX1276 boards
 
-The same image runs on a LILYGO LoRa32 with an SX1276 (868 MHz). At start the firmware looks for a
+The standard network image also runs on a LILYGO LoRa32 with an SX1276 (868 MHz). At start the firmware looks for a
 CC1101 on the wiring below, three times, and then for an SX1276 on the pins of that board. It takes
 the board for an SX1276 only when the version reads right twice and a register keeps a value that the
 reset then clears. A CC1101 bridge runs the same radio code as before.
@@ -683,7 +692,7 @@ when a pair window opens. The settings are in the flash of the ESP32 in clear te
 ### Setup page
 
 The bridge can also take the network from a phone. Its access point is off until you ask for it:
-run `freedo-dev wifi -p /dev/ttyUSB0 --setup`, or hold the BOOT button (GPIO0) of the running bridge
+run `freedo-dev wifi -p /dev/ttyUSB0 --setup`, or hold the BOOT button of the running bridge
 for 3 to 10 seconds and release it. The button does nothing while a USB host uses the bridge, and
 BOOT held during a reset starts the ROM loader instead.
 
